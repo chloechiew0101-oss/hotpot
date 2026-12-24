@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多人共享火锅点单</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--red:#b83b30;--bg:#f5eee6;--paper:#fffaf3;--ink:#302923;--muted:#81766d;--line:#eee3d8}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,"Noto Sans SC",sans-serif}
+header{background:linear-gradient(135deg,#8e2924,#cf5943);color:white;text-align:center;padding:25px 16px}
+header .emoji{font-size:36px}h1{font-size:25px;margin:5px 0}header p{margin:0;font-size:13px;opacity:.9}
+main{max-width:850px;margin:16px auto;padding:0 13px 35px}
+.panel,.category{background:var(--paper);border:1px solid var(--line);border-radius:15px;margin:13px 0;padding:14px}
+h2{font-size:17px;margin:0 0 12px}.notice{font-size:13px;color:#87352b;background:#fff0e9;border:1px solid #f0c9bd;border-radius:10px;padding:10px;line-height:1.5}
+input,textarea{font:inherit;border:1px solid var(--line);border-radius:9px;padding:11px;background:white;color:var(--ink);width:100%}
+button{border:0;border-radius:9px;padding:10px 13px;background:var(--red);color:white;font-weight:700;cursor:pointer}
+button:disabled{opacity:.5;cursor:not-allowed}.secondary{background:#e9ded3;color:var(--ink)}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.muted{color:var(--muted);font-size:12px}
+.status{font-size:13px;margin-top:8px}.items{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}
+.item{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;border-bottom:1px solid #f1e9e1}
+.item label{display:flex;align-items:center;gap:7px;font-size:14px}.item input{width:18px;height:18px;padding:0;accent-color:var(--red)}
+.step{display:flex;align-items:center;gap:6px}.step button{width:27px;height:27px;padding:0;background:#eee2d6;color:var(--ink);font-size:17px}.qty{min-width:16px;text-align:center;font-weight:700;font-size:13px}
+.category h2{padding-bottom:9px;border-bottom:1px solid var(--line)}
+.order-card{border:1px solid var(--line);border-radius:12px;padding:12px;margin:9px 0;background:#fff}
+.order-card h3{font-size:15px;margin:0 0 7px}.order-card p{font-size:13px;margin:4px 0;white-space:pre-wrap}
+.total-line{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+#summary{margin-top:8px}.hidden{display:none}
+@media(max-width:480px){.items{grid-template-columns:1fr}h1{font-size:23px}}
+</style>
+</head>
+<body>
+<header><div class="emoji">🍲</div><h1>多人共享火锅点单</h1><p>HOT POT · LIVE GROUP ORDER</p></header>
+<main>
+<div class="notice">无牛肉菜单。若需严格避免牛肉，请自行核对包装成分，并向店家确认汤底、酱料及共用器具，尤其留意牛油和交叉接触。</div>
+<section class="panel">
+<h2>👤 先输入你的名字</h2>
+<div class="row"><input id="name" maxlength="30" placeholder="例如：小明"><button id="loadMine">进入点单</button></div>
+<div id="status" class="status">正在连接共享点单……</div>
+<p class="muted">同一台手机会记住自己的点单身份。请不要清除浏览器资料，否则可能无法继续编辑原订单。</p>
+</section>
+<section id="menuPanel" class="panel hidden">
+<h2>🛒 选择你的食材</h2><div id="menu"></div>
+<h2 style="margin-top:16px">📝 备注</h2><textarea id="notes" rows="3" placeholder="例如：不要香菜、不要牛油汤底……"></textarea>
+<div class="row" style="margin-top:10px"><button id="save">保存 / 更新我的订单</button><button class="secondary" id="clear">清空我的选择</button></div>
+<div id="saveStatus" class="status"></div>
+</section>
+<section class="panel">
+<h2>👀 大家的订单</h2><div class="muted">提交后会自动同步给所有打开此网页的人。</div><div id="orders"><p class="muted">载入订单中……</p></div>
+</section>
+<section class="panel">
+<h2>📦 全场食材汇总</h2><div id="summary"><p class="muted">尚无订单。</p></div>
+</section>
+</main>
+<script>
+const SUPABASE_URL="YOUR_SUPABASE_PROJECT_URL";
+const SUPABASE_ANON_KEY="YOUR_SUPABASE_ANON_KEY";
+const groups=[
+["🐷 猪肉类",["猪肉片","午餐肉","香肠","脆皮肠","猪肉丸"]],
+["🐑 羊肉类",["肥羊卷","羊肉片"]],
+["🐔 鸡肉类",["鸡肉片","鸡肉丸","鸡肉肠"]],
+["🦐 海鲜类",["鲜虾","鱼片","鱿鱼","蟹柳","扇贝","蛤蜊","虾滑"]],
+["🍡 丸子 / 火锅料",["鱼丸","墨鱼丸","鱼籽福袋","芝士丸","贡丸","蟹味棒","龙虾丸","响铃卷","豆卜","鱼豆腐"]],
+["🥬 蔬菜类",["娃娃菜","大白菜","生菜","菠菜","金针菇","香菇","杏鲍菇","玉米","白萝卜","莲藕","土豆片","番茄","海带"]],
+["🍜 主食类",["方便面","乌冬面","宽粉","冬粉","年糕","刀削面","米饭"]],
+["🥚 豆制品 / 其他",["冻豆腐","嫩豆腐","豆皮","腐竹","油豆腐","鹌鹑蛋","鸡蛋","芝士片"]],
+["🥤 饮料",["可乐","雪碧","柠檬茶","凉茶","矿泉水","橙汁"]],
+["🍲 汤底 / 酱料",["番茄汤底","麻辣汤底（非牛油）","菌菇汤底","清汤汤底","冬阴功汤底","沙茶酱（确认成分）","芝麻酱","蒜蓉酱油"]]
+];
+let client=null,user=null,ownItems={},allOrders=[],myName="";
+const $=id=>document.getElementById(id);
+function setStatus(s){$("status").textContent=s}
+function renderMenu(){
+ const root=$("menu");root.innerHTML="";
+ groups.forEach(([title,items])=>{
+  const sec=document.createElement("section");sec.className="category";
+  const h=document.createElement("h2");h.textContent=title;sec.append(h);
+  const grid=document.createElement("div");grid.className="items";
+  items.forEach(name=>{
+   const n=ownItems[name]||0,row=document.createElement("div");row.className="item";
+   const label=document.createElement("label"),cb=document.createElement("input");cb.type="checkbox";cb.checked=n>0;
+   cb.onchange=()=>{ownItems[name]=cb.checked?1:0;renderMenu()};
+   const text=document.createElement("span");text.textContent=name;label.append(cb,text);
+   const step=document.createElement("div");step.className="step";
+   const minus=document.createElement("button");minus.textContent="−";minus.className="secondary";minus.onclick=()=>{ownItems[name]=Math.max(0,(ownItems[name]||0)-1);renderMenu()};
+   const qty=document.createElement("span");qty.className="qty";qty.textContent=n;
+   const plus=document.createElement("button");plus.textContent="+";plus.className="secondary";plus.onclick=()=>{ownItems[name]=(ownItems[name]||0)+1;renderMenu()};
+   step.append(minus,qty,plus);row.append(label,step);grid.append(row);
+  });
+  sec.append(grid);root.append(sec);
+ });
+}
+function renderOrders(){
+ const root=$("orders"),summary=$("summary");root.innerHTML="";summary.innerHTML="";
+ if(!allOrders.length){root.innerHTML='<p class="muted">还没有人提交订单。</p>';summary.innerHTML='<p class="muted">尚无订单。</p>';return}
+ const totals={};
+ allOrders.forEach(o=>{
+  const card=document.createElement("div");card.className="order-card";
+  const h=document.createElement("h3");h.textContent="👤 "+o.display_name+(o.user_id===user.id?"（这是你的订单）":"");card.append(h);
+  const entries=Object.entries(o.items||{}).filter(([,v])=>Number(v)>0);
+  const p=document.createElement("p");p.textContent=entries.length?entries.map(([k,v])=>k+" × "+v+" 份").join("\n"):"尚未选择食材";card.append(p);
+  if(o.notes){const note=document.createElement("p");note.className="muted";note.textContent="备注："+o.notes;card.append(note)}
+  root.append(card);
+  entries.forEach(([k,v])=>totals[k]=(totals[k]||0)+Number(v));
+ });
+ Object.entries(totals).sort((a,b)=>a[0].localeCompare(b[0],"zh")).forEach(([k,v])=>{
+  const line=document.createElement("div");line.className="total-line";
+  const a=document.createElement("span"),b=document.createElement("strong");a.textContent=k;b.textContent=v+" 份";line.append(a,b);summary.append(line);
+ });
+ if(!Object.keys(totals).length)summary.textContent="目前没有已选食材。";
+}
+async function refresh(){
+ const {data,error}=await client.from("hotpot_orders").select("*").order("created_at",{ascending:true});
+ if(error){setStatus("读取订单失败："+error.message);return}
+ allOrders=data||[];renderOrders();
+ const mine=allOrders.find(o=>o.user_id===user.id);
+ if(mine){ownItems=mine.items||{};$("notes").value=mine.notes||"";renderMenu()}
+}
+async function connect(){
+ if(SUPABASE_URL.startsWith("YOUR_")||SUPABASE_ANON_KEY.startsWith("YOUR_")){setStatus("还差 Supabase 项目网址和 anon key；请先按设置说明完成数据库连接。");return}
+ client=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+ let {data:{session}}=await client.auth.getSession();
+ if(!session){const r=await client.auth.signInAnonymously();if(r.error){setStatus("匿名登入失败："+r.error.message);return}session=r.data.session}
+ user=session.user;setStatus("已连接共享点单。输入名字后即可点单。");
+ await refresh();
+ client.channel("hotpot-live-orders").on("postgres_changes",{event:"*",schema:"public",table:"hotpot_orders"},()=>refresh()).subscribe();
+}
+$("loadMine").onclick=async()=>{
+ if(!client||!user){setStatus("请先完成 Supabase 设置并重新载入网页。");return}
+ myName=$("name").value.trim();if(!myName){alert("请先输入名字。");return}
+ $("menuPanel").classList.remove("hidden");
+ const mine=allOrders.find(o=>o.user_id===user.id);
+ if(mine){ownItems=mine.items||{};$("notes").value=mine.notes||""}
+ renderMenu();
+};
+$("save").onclick=async()=>{
+ if(!myName){alert("请先输入名字并进入点单。");return}
+ $("save").disabled=true;$("saveStatus").textContent="正在保存并同步……";
+ const payload={user_id:user.id,display_name:myName,items:ownItems,notes:$("notes").value.trim(),updated_at:new Date().toISOString()};
+ const {error}=await client.from("hotpot_orders").upsert(payload,{onConflict:"user_id"});
+ $("save").disabled=false;
+ if(error){$("saveStatus").textContent="保存失败："+error.message;return}
+ $("saveStatus").textContent="已保存！其他人很快就会看到你的订单。";await refresh();
+};
+$("clear").onclick=()=>{if(confirm("清空自己的食材选择？请再按保存，才会同步给其他人。")){ownItems={};$("notes").value="";renderMenu()}};
+$("name").addEventListener("keydown",e=>{if(e.key==="Enter")$("loadMine").click()});
+connect();
+</script>
+</body></html>
